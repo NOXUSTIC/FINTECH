@@ -1,151 +1,70 @@
 import React, { useState } from 'react';
+import { Lock, ShieldAlert } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
-import { Lock, Delete, X, ShieldAlert } from 'lucide-react';
+import { Button, Modal, PinPad } from './ui';
 
+/** T4 confirmation: recording a bill payment requires the user's 6-digit PIN. */
 export const PinPadModal: React.FC = () => {
-  const { isPinModalOpen, closePinModal, pendingT4Action, executeT4WithPin } = useFinance();
-  const [pin, setPin] = useState<string>('');
-  const [errorMsg, setErrorMsg] = useState<string>('');
-  const [isVerifying, setIsVerifying] = useState<boolean>(false);
+  const { pinTarget, setPinTarget, confirmBillPayment, money, data, setActiveTab } = useFinance();
+  const [pin, setPin] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  if (!isPinModalOpen) return null;
-
-  const handleDigit = (digit: string) => {
-    if (pin.length < 6) {
-      const nextPin = pin + digit;
-      setPin(nextPin);
-      setErrorMsg('');
-      if (nextPin.length === 6) {
-        verify(nextPin);
-      }
-    }
-  };
-
-  const handleDelete = () => {
-    setPin((prev) => prev.slice(0, -1));
-    setErrorMsg('');
-  };
-
-  const handleClear = () => {
+  const close = () => {
+    setPinTarget(null);
     setPin('');
-    setErrorMsg('');
+    setError(null);
   };
 
-  const verify = async (finalPin: string) => {
-    setIsVerifying(true);
-    await new Promise((r) => setTimeout(r, 400));
-    const success = await executeT4WithPin(finalPin);
-    setIsVerifying(false);
-    if (!success) {
-      setErrorMsg('Invalid PIN. Please enter 6 digits.');
-      setPin('');
-    }
+  const submit = async (value: string) => {
+    if (!pinTarget) return;
+    setBusy(true);
+    const r = await confirmBillPayment(pinTarget.id, value);
+    setBusy(false);
+    setPin('');
+    if (r === 'ok') return close();
+    setError(r === 'locked' ? 'Too many wrong attempts. Try again in 5 minutes.' : r === 'no_pin' ? 'Set a PIN first.' : 'Wrong PIN. The attempt was logged.');
   };
 
+  const a = pinTarget?.action;
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4 animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl p-6 transition-all">
-        {/* Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-full bg-teal-100 dark:bg-teal-950 flex items-center justify-center text-teal-800 dark:text-teal-300">
-              <Lock className="w-4 h-4" />
+    <Modal open={!!pinTarget} onClose={close} title="Confirm with your PIN" subtitle="Tier 4 · bill payment record" icon={<Lock className="w-4 h-4" />}>
+      {!data.profile.pin_hash ? (
+        <div className="space-y-3 text-sm">
+          <p>You have not set a payment PIN yet.</p>
+          <Button
+            onClick={() => {
+              close();
+              setActiveTab('settings');
+            }}
+          >
+            Set PIN in Settings
+          </Button>
+        </div>
+      ) : (
+        <>
+          <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl text-xs space-y-1">
+            <div className="flex justify-between">
+              <span className="text-slate-500">Bill</span>
+              <span className="font-semibold">{a?.bill_name}</span>
             </div>
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Security PIN Authorization
-              </h3>
-              <p className="text-[11px] text-slate-500">Tier 4 Payment Confirmation</p>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Amount</span>
+              <span className="font-bold font-mono text-teal-800 dark:text-teal-400">{money(a?.amount || 0, 2)}</span>
             </div>
+            <p className="text-[10px] text-slate-500 pt-1 border-t border-slate-200 dark:border-slate-700">
+              Records the payment and moves the due date forward. Pay the provider in your banking app.
+            </p>
           </div>
-          <button
-            onClick={closePinModal}
-            className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Action Details */}
-        <div className="my-4 p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl text-xs space-y-1">
-          <div className="flex justify-between text-slate-600 dark:text-slate-400">
-            <span>Recipient:</span>
-            <span className="font-semibold text-slate-900 dark:text-slate-100">{pendingT4Action?.recipient || 'External Merchant'}</span>
-          </div>
-          <div className="flex justify-between text-slate-600 dark:text-slate-400">
-            <span>Amount:</span>
-            <span className="font-bold text-teal-800 dark:text-teal-400 font-mono text-sm">¥{pendingT4Action?.amount || 120}</span>
-          </div>
-          <p className="text-[10px] text-slate-500 pt-1 border-t border-slate-200 dark:border-slate-700">
-            Draft only. Enter simulated PIN (e.g., 123456) to release funds.
-          </p>
-        </div>
-
-        {/* PIN Dots Display */}
-        <div className="flex justify-center items-center gap-3 my-5">
-          {[0, 1, 2, 3, 4, 5].map((idx) => (
-            <div
-              key={idx}
-              className={`w-3.5 h-3.5 rounded-full transition-all duration-150 ${
-                pin.length > idx
-                  ? 'bg-teal-800 dark:bg-teal-400 scale-110'
-                  : 'bg-slate-200 dark:bg-slate-700'
-              }`}
-            />
-          ))}
-        </div>
-
-        {errorMsg && (
-          <p className="text-xs text-rose-600 text-center mb-3 font-medium flex items-center justify-center gap-1">
-            <ShieldAlert className="w-3.5 h-3.5" />
-            {errorMsg}
-          </p>
-        )}
-
-        {/* Numeric Keypad */}
-        <div className="grid grid-cols-3 gap-2.5 max-w-xs mx-auto">
-          {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
-            <button
-              key={digit}
-              onClick={() => handleDigit(digit)}
-              disabled={isVerifying}
-              className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-lg font-semibold text-slate-800 dark:text-slate-100 transition-all font-mono"
-            >
-              {digit}
-            </button>
-          ))}
-          <button
-            onClick={handleClear}
-            disabled={isVerifying}
-            className="h-12 rounded-xl bg-slate-100/70 dark:bg-slate-800/70 hover:bg-slate-200 text-xs font-medium text-slate-600 dark:text-slate-400 active:scale-95 transition-all"
-          >
-            Clear
-          </button>
-          <button
-            onClick={() => handleDigit('0')}
-            disabled={isVerifying}
-            className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-lg font-semibold text-slate-800 dark:text-slate-100 transition-all font-mono"
-          >
-            0
-          </button>
-          <button
-            onClick={handleDelete}
-            disabled={isVerifying}
-            className="h-12 rounded-xl bg-slate-100/70 dark:bg-slate-800/70 hover:bg-slate-200 flex items-center justify-center text-slate-600 dark:text-slate-400 active:scale-95 transition-all"
-          >
-            <Delete className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="mt-4 text-center">
-          <button
-            onClick={closePinModal}
-            className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-300 font-medium py-1"
-          >
-            Cancel Payment
-          </button>
-        </div>
-      </div>
-    </div>
+          {error && (
+            <p className="text-xs text-rose-600 text-center mt-3 font-medium flex items-center justify-center gap-1">
+              <ShieldAlert className="w-3.5 h-3.5" />
+              {error}
+            </p>
+          )}
+          <PinPad value={pin} onChange={setPin} onComplete={submit} disabled={busy} />
+        </>
+      )}
+    </Modal>
   );
 };

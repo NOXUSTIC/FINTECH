@@ -1,0 +1,52 @@
+# finance-llm API on CPU (free hosts: Oracle Cloud Always Free ARM, Hugging Face Spaces, any VM).
+# Works on x86-64 and ARM64. llama.cpp picks the fastest CPU code path at runtime.
+#   docker build -f Dockerfile.cpu -t proact-llm-cpu server/
+#   docker run -d --restart unless-stopped -p 8000:8000 -e API_KEY=<secret> -v llm-models:/home/user/models proact-llm-cpu
+FROM ubuntu:24.04
+
+ARG LLAMA_CPP=b12138
+ARG TARGETARCH
+ENV DEBIAN_FRONTEND=noninteractive PIP_NO_CACHE_DIR=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl python3 python3-venv libgomp1 libssl3t64 \
+    && rm -rf /var/lib/apt/lists/*
+
+# llama.cpp prebuilt CPU server (same pinned build that was tested)
+RUN set -eux; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in amd64) A=x64 ;; arm64) A=arm64 ;; *) echo "unsupported arch"; exit 1 ;; esac; \
+    curl -fsSL "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_CPP}/llama-${LLAMA_CPP}-bin-ubuntu-${A}.tar.gz" | tar -xz -C /opt; \
+    mv /opt/llama-${LLAMA_CPP} /opt/llama; \
+    ln -s /opt/llama/llama-server /usr/local/bin/llama-server
+ENV LD_LIBRARY_PATH=/opt/llama
+
+RUN python3 -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+COPY requirements.txt /srv/requirements.txt
+RUN pip install -r /srv/requirements.txt huggingface_hub
+
+# Optional GGUF converter from the same llama.cpp version, used once on first start when no GGUF_REPO
+# is set. Build with --build-arg WITH_CONVERTER=0 when GGUF_REPO points at a ready GGUF (much smaller image).
+ARG WITH_CONVERTER=1
+RUN set -eux; if [ "$WITH_CONVERTER" = "1" ]; then \
+      mkdir -p /opt/llama-src; \
+      curl -fsSL "https://github.com/ggml-org/llama.cpp/archive/refs/tags/${LLAMA_CPP}.tar.gz" \
+        | tar -xz -C /opt/llama-src --strip-components=1 \
+          "llama.cpp-${LLAMA_CPP}/convert_hf_to_gguf.py" "llama.cpp-${LLAMA_CPP}/conversion" \
+          "llama.cpp-${LLAMA_CPP}/gguf-py" "llama.cpp-${LLAMA_CPP}/requirements"; \
+      pip install -r /opt/llama-src/requirements/requirements-convert_hf_to_gguf.txt; \
+      pip install /opt/llama-src/gguf-py; \
+    fi
+
+# Non-root user (uid 1000, as Hugging Face Spaces requires). The models folder must exist and be
+# owned by that user, so a named volume mounted there is writable.
+RUN useradd -m -u 1000 user 2>/dev/null || usermod -l user -d /home/user -m $(id -nu 1000); \
+    mkdir -p /home/user/models && chown -R 1000:1000 /home/user
+COPY --chown=user app.py start_cpu.sh /srv/
+RUN chmod +x /srv/start_cpu.sh
+USER user
+ENV HOME=/home/user MODEL_DIR=/home/user/models PORT=8000
+WORKDIR /srv
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=900s CMD curl -sf http://localhost:${PORT}/health || exit 1
+CMD ["/srv/start_cpu.sh"]

@@ -1,68 +1,154 @@
+/**
+ * Domain types. Field names are snake_case so they map 1:1 onto the Postgres columns
+ * in supabase/schema.sql (no translation layer between the app and the database).
+ */
+
+export type Frequency = 'Weekly' | 'Monthly' | 'Quarterly' | 'Yearly';
+export const FREQUENCIES: Frequency[] = ['Weekly', 'Monthly', 'Quarterly', 'Yearly'];
+
+/** Categories understood by the facts engine. The first five are "needs" (50/30/20). */
+export const CATEGORIES = [
+  'Housing',
+  'Utilities',
+  'Groceries',
+  'Transport',
+  'Health',
+  'Dining',
+  'Shopping',
+  'Entertainment',
+  'Subscriptions',
+  'Education',
+  'Other',
+] as const;
+export type Category = (typeof CATEGORIES)[number];
+export const NEED_CATEGORIES: Category[] = ['Housing', 'Utilities', 'Groceries', 'Transport', 'Health'];
+
+export type SpendingStyle = 'Frugal Saver' | 'Balanced' | 'Luxury Lover';
 export type NeedLevel = 'essential' | 'needed_soon' | 'want';
-
-export type VerdictChip =
-  | 'Buy'
-  | 'Wait 24 hours'
-  | 'Wait until payday'
-  | 'Cheaper option'
-  | 'Spend more here (buy it for life)';
-
 export type PermissionTier = 'T0' | 'T1' | 'T2' | 'T3' | 'T4';
-
 export type AuditResult = 'approved' | 'blocked' | 'overridden' | 'draft';
+export type TxSource = 'Manual' | 'Alipay' | 'WeChat' | 'SMS' | 'CSV' | 'Purchase check';
 
-export interface Subscription {
+export interface Profile {
+  user_id: string;
+  display_name: string;
+  currency: string;
+  monthly_income: number;
+  pay_day: number; // day of month the salary arrives (1-31)
+  cash_on_hand: number;
+  savings_pot: number;
+  savings_goal: number;
+  daily_baseline: number; // reserved per day for food & transit
+  spending_style: SpendingStyle;
+  daily_transfer_cap: number; // T3 cap on savings moves per day
+  pin_hash: string | null; // salted SHA-256 of the 6-digit PIN, never the PIN itself
+  onboarded: boolean;
+}
+
+export interface Bill {
   id: string;
+  user_id: string;
   name: string;
-  price: number;
-  previousPrice?: number;
-  priceChangeAlert?: boolean;
-  billingDate: string;
-  category: string;
-  isProtected: boolean;
+  amount: number;
+  previous_amount: number | null; // set when the amount changes, used for price-hike alerts
+  frequency: Frequency;
+  category: Category;
+  next_due: string; // YYYY-MM-DD
+  is_protected: boolean;
 }
 
-export interface UserFinancials {
-  cash: number;
-  daysToPayday: number;
-  committedBills: number;
-  dailyBaseline: number;
-  safeToSpend: number;
-  safeToday: number;
-  savingsPot: number;
-  savingsGoal: number;
-  monthlyIncome: number;
-  spendingStyle: 'Frugal Saver' | 'Balanced' | 'Luxury Lover';
-  subscriptions: Subscription[];
+export interface Transaction {
+  id: string;
+  user_id: string;
+  date: string; // YYYY-MM-DD
+  merchant: string;
+  amount: number; // positive = money out
+  category: Category;
+  source: TxSource;
+  raw_text: string | null;
+  needs_review: boolean;
+  flagged: boolean; // looked like a prompt-injection attempt; kept as data only
 }
+
+export interface Transfer {
+  id: string;
+  user_id: string;
+  created_at: string; // ISO
+  kind: 'to_savings' | 'from_savings' | 'bill_payment';
+  amount: number;
+  note: string | null;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  user_id: string;
+  seq: number;
+  ts: string; // 'YYYY-MM-DD HH:MM' (UTC) — part of the hashed message
+  action: string;
+  tier: PermissionTier;
+  rule: string;
+  result: AuditResult;
+  details: string | null;
+  prev_hash: string;
+  hash: string;
+}
+
+export interface AgentActionPayload {
+  type: 'transfer_savings' | 'pay_bill';
+  amount: number;
+  bill_id?: string;
+  bill_name?: string;
+  status: 'pending' | 'approved' | 'cancelled' | 'blocked';
+}
+
+export interface ChatMessage {
+  id: string;
+  user_id: string;
+  created_at: string;
+  sender: 'user' | 'agent';
+  text: string;
+  tier: PermissionTier | null;
+  provider: string | null;
+  flagged: boolean;
+  action: AgentActionPayload | null;
+}
+
+export interface UserData {
+  profile: Profile;
+  bills: Bill[];
+  transactions: Transaction[];
+  transfers: Transfer[];
+  audit: AuditLogEntry[];
+  chat: ChatMessage[];
+}
+
+/* ---------- derived (computed, never stored) ---------- */
 
 export interface RunwayDay {
-  dayNumber: number;
-  dayLabel: string;
-  dateStr: string;
-  projectedBalance: number;
+  date: string;
+  label: string;
+  balance: number;
   isPayday: boolean;
-  hasBill: boolean;
-  billAmount?: number;
-  billName?: string;
+  bills: { name: string; amount: number }[];
   isDeficit: boolean;
 }
 
-export interface RunwayData {
-  financials: UserFinancials;
-  days: RunwayDay[];
-  shortfallDate?: string;
+export interface Runway {
+  today: string;
+  nextPayday: string;
+  daysToPayday: number;
+  committedBills: number;
+  committedList: { id: string; name: string; amount: number; due: string; overdue: boolean }[];
+  reservedBaseline: number;
+  safeToSpend: number;
+  safeToday: number;
   isShortfall: boolean;
-  shortfallGap: number;
-  sourcesCoverage: {
-    alipay: boolean;
-    wechat: boolean;
-    sms: boolean;
-  };
+  shortfallDate: string | null;
+  days: RunwayDay[];
 }
 
 export interface FundingOption {
-  tier: 'second_hand' | 'adequate' | 'premium';
+  tier: 'second_hand' | 'adequate';
   label: string;
   price: number;
   runwayAfter: number;
@@ -71,105 +157,21 @@ export interface FundingOption {
   isRecommended?: boolean;
 }
 
-export interface PurchaseCheckRequest {
-  item: string;
-  price: number;
-  needLevel: NeedLevel;
-  isColdWeather?: boolean;
-}
+export type VerdictChip = 'Buy' | 'Wait 24 hours' | 'Wait until payday' | 'Cheaper option';
 
 export interface PurchaseCheckResult {
   id: string;
   item: string;
   price: number;
+  store: string | null;
   needLevel: NeedLevel;
   canAfford: boolean;
-  shouldBuy: boolean;
   verdictChip: VerdictChip;
-  timingRecommendation?: string;
-  fundingPlan?: FundingOption[];
-  shortfallGap?: number;
-  remediationOptions?: string[];
-  aiExplanation: string;
-  aiProviderBadge: string;
-  confidence: 'High' | 'Medium' | 'Low';
-  referenceTransactions: string[];
-  fundedFrom?: string;
+  timing: string;
+  fundingPlan: FundingOption[];
+  shortfallGap: number;
+  remediation: string[];
+  explanation: string;
+  factsText: string;
   overridden?: boolean;
-}
-
-export interface AuditLogEntry {
-  id: string;
-  timestamp: string;
-  action: string;
-  tier: PermissionTier;
-  ruleUsed: string;
-  result: AuditResult;
-  hash: string;
-  prevHash: string;
-  details?: string;
-}
-
-export interface AgentActionPayload {
-  actionId: string;
-  type: 'transfer_savings' | 'pay_bill' | 'pause_sub' | 'style_change';
-  amount?: number;
-  target?: string;
-  dailyCap?: number;
-  recipient?: string;
-  isApproved?: boolean;
-  isDraft?: boolean;
-}
-
-export interface AgentMessage {
-  id: string;
-  sender: 'user' | 'agent';
-  text: string;
-  timestamp: string;
-  tier?: PermissionTier;
-  actionData?: AgentActionPayload;
-  isInjectionFlagged?: boolean;
-  isBlocked?: boolean;
-  isOverridden?: boolean;
-  provider?: string;
-}
-
-export interface ImportTransaction {
-  id: string;
-  rawText?: string;
-  date: string;
-  merchant: string;
-  amount: number;
-  category: string;
-  confidence: 'High' | 'Medium' | 'Low';
-  source: 'Alipay' | 'WeChat' | 'SMS';
-  mergedWith?: string;
-  needsReview?: boolean;
-  isFlaggedInjection?: boolean;
-}
-
-export interface CategorySpending {
-  category: string;
-  amount: number;
-  color: string;
-  isProtected: boolean;
-  transactionCount: number;
-}
-
-export interface InsightsData {
-  month: string;
-  totalIncome: number;
-  totalBills: number;
-  totalVariable: number;
-  categories: CategorySpending[];
-  billsRatioPercent: number; // e.g. 23.5% vs 35% guideline
-  reconciliationCheck: {
-    partsTotal: number;
-    accountTotal: number;
-    isBalanced: boolean;
-  };
-  protectedSpending: {
-    items: { name: string; amount: number; icon: string }[];
-    total: number;
-  };
 }
