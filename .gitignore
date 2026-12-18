@@ -22,3 +22,8 @@ patch_page.py
 rm_sample.py
 
 .vercel
+
+# local model artifacts and generated Space upload folder
+finance-llm-gguf/
+server/hf_space/
+server/oracle-cloud-init.yaml
