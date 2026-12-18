@@ -35,6 +35,16 @@
     var entries = Object.keys(by).filter(function (k) { return by[k] > 0; }).sort(function (a, c) { return by[c] - by[a]; }).slice(0, 4);
     var breakdown = out > 0 ? entries.map(function (k) { return k + ' ' + m(by[k]) + ' (' + Math.round(by[k] / out * 100) + '%)'; }).join('; ') : 'n/a';
     var NA = 'n/a';
+    // ---- v4 additions: optional inputs savings_pot, savings_goal, prev_expenses (last month, whole month)
+    var daysLeft = Math.max(dim - day, 0), room = Math.max(0.8 * inc - billT - expT, 0);
+    var nSubs = bl.filter(function (x) { return x.c === 'Subscriptions'; }).length;
+    var prev = b.prev_expenses || [], prevT = 0, prevBy = {}, expBy = {};
+    prev.forEach(function (e) { prevBy[e.category] = (prevBy[e.category] || 0) + e.amount; prevT += e.amount; });
+    (b.expenses || []).forEach(function (e) { expBy[e.category] = (expBy[e.category] || 0) + e.amount; });
+    var projVar = expT / day * dim, upCat = null, upAmt = 0;
+    Object.keys(expBy).forEach(function (k) { var d = expBy[k] / day * dim - (prevBy[k] || 0); if (d > upAmt) { upAmt = d; upCat = k; } });
+    var hasPrev = prevT > 0, pot = b.savings_pot > 0 ? b.savings_pot : 0, goalAmt = b.savings_goal > 0 ? b.savings_goal : 0;
+    var goalLeft = Math.max(goalAmt - pot, 0);
     return {
       no_income: inc <= 0, has_bills: bl.length > 0, has_expenses: (b.expenses || []).length > 0,
       has_subscriptions: subs > 0, has_yearly_bill: !!yearly,
@@ -53,7 +63,19 @@
       nothing_entered: (b.expenses || []).length === 0 && bl.length === 0,
       total_spent_incl_bills: m(out), spending_breakdown: breakdown,
       needs_pct_of_income: Math.round(pct(needs, inc)), wants_pct_of_income: Math.round(pct(wants, inc)),
-      emergency_fund_target: m(3 * out), months_to_emergency_fund: (sav > 0 && out > 0) ? String(Math.ceil(3 * out / sav)) : NA
+      emergency_fund_target: m(3 * out), months_to_emergency_fund: (sav > 0 && out > 0) ? String(Math.ceil(3 * out / sav)) : NA,
+      days_left_in_month: daysLeft, daily_spend_so_far: m(expT / day),
+      spendable_rest_of_month: m(room), safe_daily_spend: m(room / Math.max(daysLeft, 1)),
+      needs_target_50pct: m(0.5 * inc), wants_target_30pct: m(0.3 * inc),
+      needs_over_by: m(Math.max(needs - 0.5 * inc, 0)), wants_over_by: m(Math.max(wants - 0.3 * inc, 0)),
+      subscriptions_count: nSubs,
+      has_last_month: hasPrev, last_month_variable: hasPrev ? m(prevT) : NA, projected_variable: m(projVar),
+      variable_vs_last_month_pct: hasPrev ? Math.round(pct(projVar - prevT, prevT)) : 0,
+      biggest_increase_category: hasPrev && upCat ? upCat : NA, biggest_increase_amount: hasPrev && upCat ? m(upAmt) : NA,
+      has_savings_goal: goalAmt > 0, savings_pot: m(pot), savings_goal: goalAmt > 0 ? m(goalAmt) : NA,
+      goal_remaining: goalAmt > 0 ? m(goalLeft) : NA, goal_progress_pct: goalAmt > 0 ? Math.min(Math.round(pct(pot, goalAmt)), 100) : 0,
+      months_to_goal: goalAmt > 0 ? (goalLeft <= 0 ? '0' : (sav > 0 ? String(Math.ceil(goalLeft / sav)) : NA)) : NA,
+      emergency_fund_months_covered: out > 0 ? (pot / out).toFixed(1) : NA
     };
   }
 

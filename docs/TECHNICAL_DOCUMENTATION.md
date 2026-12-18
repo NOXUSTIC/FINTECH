@@ -50,7 +50,16 @@ safe_per_day  = safe_to_spend / days_to_payday
   - `day` (today's date for the current month, otherwise the month's length)
   - non-flagged transactions in that month
   - all bills
+  - the savings pot and savings goal from the profile
+  - last month's non-flagged transactions (`prev_expenses`)
 - **Facts output:** `computeFacts` returns the 50/30/20 split, savings gap, 3-step plan, top flexible category, subscription cost and health score.
+- **Facts v4 additions** (appended after the v3 keys, which are unchanged):
+  - spending room: `spendable_rest_of_month` (what can still be spent while keeping the 20% target), `safe_daily_spend`, `daily_spend_so_far`, `days_left_in_month`
+  - 50/30/20 in money: `needs_target_50pct`, `wants_target_30pct`, `needs_over_by`, `wants_over_by`
+  - last month: `has_last_month`, `last_month_variable`, `projected_variable`, `variable_vs_last_month_pct`, `biggest_increase_category`, `biggest_increase_amount` (everyday spending only, bills excluded)
+  - savings goal: `has_savings_goal`, `savings_pot`, `savings_goal`, `goal_remaining`, `goal_progress_pct`, `months_to_goal`, `emergency_fund_months_covered`
+  - `subscriptions_count`
+- **Exact-figure answers:** the deployed model was trained on v3 facts only. Chat questions about spending room, "can I afford <amount>", last month, the savings goal or 50/30/20 are detected by `factTopic` and answered by `factAnswer` in [engine.ts](../web/src/services/engine.ts), labelled "ProAct engine · exact figures". `gen_data.py` now produces training examples for these topics; after a retrain they can go back to the model.
 - **Insights:** `computeInsights` adds category totals and needs vs wants. Needs are Housing, Utilities, Groceries, Transport and Health; all other categories are wants.
 
 ## 4. Purchase check

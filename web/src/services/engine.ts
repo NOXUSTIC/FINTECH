@@ -168,6 +168,7 @@ export function budgetInputForMonth(data: Pick<UserData, 'profile' | 'bills' | '
   const [y, m] = month.split('-').map(Number);
   const dim = daysInMonth(y, m - 1);
   const day = monthKey(today) === month ? Number(today.slice(8, 10)) : dim;
+  const prevMonth = monthKey(addMonths(`${month}-01`, -1));
   return {
     currency: data.profile.currency,
     income: data.profile.monthly_income,
@@ -177,6 +178,11 @@ export function budgetInputForMonth(data: Pick<UserData, 'profile' | 'bills' | '
       .filter((t) => monthKey(t.date) === month && countable(t))
       .map((t) => ({ category: t.category, amount: t.amount })),
     bills: data.bills.map((b) => ({ name: b.name, amount: b.amount, frequency: b.frequency, category: b.category })),
+    savings_pot: data.profile.savings_pot,
+    savings_goal: data.profile.savings_goal,
+    prev_expenses: data.transactions
+      .filter((t) => monthKey(t.date) === prevMonth && countable(t))
+      .map((t) => ({ category: t.category, amount: t.amount })),
   };
 }
 
@@ -662,6 +668,128 @@ export function offlineAnswer(f: ComputedFacts, runway: Runway, cur: string): st
   if (f.top_flexible_category !== 'n/a')
     L.push(`Your biggest flexible category is ${f.top_flexible_category} at ${f.top_flexible_amount}; a 20% cut frees ${f.top_flexible_cut_20pct}.`);
   if (f.has_bills) L.push(`Bills take ${f.bills_pct_of_income}% of income, ${f.bills_within_35pct_guide ? 'within' : 'above'} the 35% guide.`);
+  return L.join('\n');
+}
+
+/* ------------------------------------------------------------------ exact-figure answers (facts v4) */
+
+/**
+ * Questions about the v4 facts (spending room, affordability, last month, savings goal, 50/30/20 targets)
+ * are answered here, straight from facts, because the deployed model was not trained on those fields.
+ * After a retrain on the new gen_data.py, these topics can go back to the model.
+ */
+export const ENGINE_LABEL = 'ProAct engine · exact figures';
+
+export type FactTopic =
+  | { topic: 'room' }
+  | { topic: 'afford'; amount: number }
+  | { topic: 'trend' }
+  | { topic: 'goal' }
+  | { topic: 'split' };
+
+/** First amount in a message: "50,000", "৳1200", "2.5k". Returns null when there is none. */
+function firstAmount(t: string): number | null {
+  const m = t.match(/(\d[\d,]*(?:\.\d+)?)\s*(k\b)?/i);
+  if (!m) return null;
+  const n = parseFloat(m[1].replace(/,/g, '')) * (m[2] ? 1000 : 1);
+  return n > 0 ? n : null;
+}
+
+const monthsText = (n: string) => (n === '1' ? '1 month' : `${n} months`);
+
+export function factTopic(text: string): FactTopic | null {
+  const t = text.toLowerCase();
+  if (/\bafford\b|\bcan i (buy|get)\b/.test(t)) {
+    const amount = firstAmount(t);
+    return amount ? { topic: 'afford', amount } : { topic: 'room' };
+  }
+  if (/how much (more )?(can|could|should) i (still )?spend|left to spend|spend per day|per day can i|daily (budget|limit)|safe to spend/.test(t))
+    return { topic: 'room' };
+  if (/last month|previous month|compared to|compared with|\bvs\.? last\b|more than usual|spending more than/.test(t)) return { topic: 'trend' };
+  if (/savings goal|my goal|savings pot|emergency fund|reach (my|the) goal/.test(t)) return { topic: 'goal' };
+  if (/50\s*\/\s*30\s*\/\s*20|needs (and|vs\.?|versus) wants/.test(t)) return { topic: 'split' };
+  return null;
+}
+
+/** Plain-text answer built only from facts.js / computePurchase output, so every number is exact. */
+export function factAnswer(q: FactTopic, input: BudgetInput): string {
+  const f = computeFacts(input);
+  if (f.no_income) return 'Add your monthly income in Settings so I can work out your budget.';
+  const L: string[] = [];
+  switch (q.topic) {
+    case 'room': {
+      const days = f.days_left_in_month;
+      if (f.meets_20pct_goal)
+        L.push(
+          days > 0
+            ? `You can still spend ${f.spendable_rest_of_month} this month and keep your 20% savings target of ${f.target_20pct}. That is about ${f.safe_daily_spend} a day for the ${days} days left.`
+            : `You can still spend ${f.spendable_rest_of_month} today and keep your 20% savings target of ${f.target_20pct}.`
+        );
+      else
+        L.push(
+          `There is no room left this month if you want to keep the 20% savings target: bills and spending so far come to ${f.total_spent_incl_bills} of your ${f.income} income, and the guide needs ${f.savings_gap_to_20pct} more saved.`
+        );
+      if (f.has_expenses) L.push(`So far you are spending about ${f.daily_spend_so_far} a day on everyday costs.`);
+      if (!f.meets_20pct_goal && f.top_flexible_category !== 'n/a')
+        L.push(`The easiest place to cut is ${f.top_flexible_category} at ${f.top_flexible_amount}; a 20% cut frees ${f.top_flexible_cut_20pct}.`);
+      break;
+    }
+    case 'afford': {
+      const p = computePurchase(input, { name: 'it', price: q.amount });
+      L.push(`${p.price} is ${p.pct_of_income}% of your monthly income. You have ${p.left_to_save} left after bills and spending this month.`);
+      if (p.verdict === 'ok') L.push(`Buying it would leave ${p.after_purchase}, still above your 20% savings target of ${p.savings_target}, so it fits your budget.`);
+      else if (p.verdict === 'stretch')
+        L.push(`Buying it would leave ${p.after_purchase}, below your 20% savings target of ${p.savings_target}. You can afford it, but it breaks your savings goal this month.`);
+      else
+        L.push(
+          p.months_to_save === 'n/a'
+            ? 'You are not saving anything this month, so this would have to come from your savings pot or extra income. Waiting is the safer choice.'
+            : `That is more than you have left. At this month's pace it would take about ${monthsText(p.months_to_save)} to save for it, so waiting is the safer choice.`
+        );
+      L.push('This compares the price with your budget only. It is general information, not financial advice.');
+      break;
+    }
+    case 'trend': {
+      if (!f.has_last_month) {
+        L.push('I have no spending recorded for last month, so I cannot compare yet. Once last month has expenses in it, ask again.');
+        break;
+      }
+      const d = f.variable_vs_last_month_pct;
+      L.push(
+        `At this pace your everyday spending will reach ${f.projected_variable} this month, against ${f.last_month_variable} last month` +
+          (d > 0 ? `, ${d}% more.` : d < 0 ? `, ${-d}% less.` : ', about the same.')
+      );
+      if (f.biggest_increase_category !== 'n/a')
+        L.push(`The biggest increase is ${f.biggest_increase_category}, about ${f.biggest_increase_amount} more than last month at this pace.`);
+      L.push('Bills are not included in this comparison.');
+      break;
+    }
+    case 'goal': {
+      if (f.has_savings_goal) {
+        L.push(`Your savings pot holds ${f.savings_pot}, ${f.goal_progress_pct}% of your ${f.savings_goal} goal.`);
+        if (f.months_to_goal === '0') L.push('You have reached your goal.');
+        else if (f.months_to_goal === 'n/a')
+          L.push(`You still need ${f.goal_remaining}, but you are not saving anything this month, so the goal is not getting closer yet.`);
+        else L.push(`You still need ${f.goal_remaining}. At this month's savings of ${f.left_to_save}, that takes about ${monthsText(f.months_to_goal)}.`);
+      } else L.push(`You have not set a savings goal yet. Add one in Settings and I can track it. Your savings pot holds ${f.savings_pot}.`);
+      if (f.emergency_fund_months_covered !== 'n/a')
+        L.push(`Your pot covers ${f.emergency_fund_months_covered === '1.0' ? '1 month' : `${f.emergency_fund_months_covered} months`} of spending. A common safety target is 3 months, ${f.emergency_fund_target}.`);
+      break;
+    }
+    case 'split': {
+      L.push(
+        `For your income of ${f.income}, the 50/30/20 guide is: needs up to ${f.needs_target_50pct}, wants up to ${f.wants_target_30pct}, and at least ${f.target_20pct} saved.`
+      );
+      L.push(
+        `Right now needs take ${f.needs_pct_of_income}% of income` +
+          (f.needs_pct_of_income > 50 ? `, ${f.needs_over_by} over the guide` : ', within the guide') +
+          `, and wants take ${f.wants_pct_of_income}%` +
+          (f.wants_pct_of_income > 30 ? `, ${f.wants_over_by} over the guide.` : ', within the guide.')
+      );
+      L.push(f.meets_20pct_goal ? `You are saving ${f.savings_rate_pct}%, which meets the 20% guide.` : `You are saving ${f.savings_rate_pct}%, so the 20% guide needs ${f.savings_gap_to_20pct} more.`);
+      break;
+    }
+  }
   return L.join('\n');
 }
 

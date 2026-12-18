@@ -7,6 +7,9 @@ import {
   classifyChat,
   computeInsights,
   computeRunway,
+  budgetInputForMonth,
+  factAnswer,
+  factTopic,
   isDuplicate,
   looksLikeInjection,
   modelContext,
@@ -266,5 +269,67 @@ describe('PIN hashing', () => {
     expect(await hashPin('123456', 'u1')).toBe(a);
     expect(await hashPin('123456', 'u2')).not.toBe(a);
     expect(await hashPin('123457', 'u1')).not.toBe(a);
+  });
+});
+
+describe('exact-figure answers (facts v4)', () => {
+  const data = {
+    profile: profile({ monthly_income: 6000, savings_pot: 600, savings_goal: 3000 }),
+    bills: [bill({ name: 'Rent', amount: 2000, category: 'Housing' })],
+    transactions: [
+      tx({ amount: 600, category: 'Dining' }),
+      tx({ amount: 400, category: 'Groceries' }),
+      tx({ date: '2026-10-05', amount: 900, category: 'Dining' }),
+      tx({ date: '2026-10-09', amount: 300, category: 'Groceries' }),
+    ],
+  };
+  const input = budgetInputForMonth(data, '2026-11', TODAY);
+
+  it('passes savings and last month into the facts input', () => {
+    expect(input.savings_pot).toBe(600);
+    expect(input.savings_goal).toBe(3000);
+    expect(input.prev_expenses).toEqual([
+      { category: 'Dining', amount: 900 },
+      { category: 'Groceries', amount: 300 },
+    ]);
+  });
+
+  it('detects the new topics and leaves other questions to the model', () => {
+    expect(factTopic('How much can I still spend this month?')).toEqual({ topic: 'room' });
+    expect(factTopic('can i afford a phone for 50,000')).toEqual({ topic: 'afford', amount: 50000 });
+    expect(factTopic('can I afford 2.5k shoes')).toEqual({ topic: 'afford', amount: 2500 });
+    expect(factTopic('can i afford it')).toEqual({ topic: 'room' });
+    expect(factTopic('am I spending more than last month?')).toEqual({ topic: 'trend' });
+    expect(factTopic('how close am I to my savings goal')).toEqual({ topic: 'goal' });
+    expect(factTopic('explain 50/30/20 for me')).toEqual({ topic: 'split' });
+    expect(factTopic('where can i save the most')).toBeNull();
+  });
+
+  it('answers spending room with exact figures', () => {
+    // income 6000, bills 2000, spent 1000 -> room = 4800 - 3000 = 1800 over 9 days left = 200/day
+    const a = factAnswer({ topic: 'room' }, input);
+    expect(a).toContain('¥1,800');
+    expect(a).toContain('¥200 a day for the 9 days left');
+  });
+
+  it('answers affordability with a verdict', () => {
+    expect(factAnswer({ topic: 'afford', amount: 1000 }, input)).toContain('so it fits your budget');
+    expect(factAnswer({ topic: 'afford', amount: 2500 }, input)).toContain('breaks your savings goal');
+    expect(factAnswer({ topic: 'afford', amount: 9000 }, input)).toContain('about 3 months');
+  });
+
+  it('compares with last month', () => {
+    // this month 1000 in 21 of 30 days -> pace 1429 vs 1200 last month = +19%; Dining 857 vs 900, Groceries 571 vs 300
+    const a = factAnswer({ topic: 'trend' }, input);
+    expect(a).toContain('¥1,429 this month, against ¥1,200 last month, 19% more.');
+    expect(a).toContain('The biggest increase is Groceries');
+  });
+
+  it('tracks the savings goal', () => {
+    const a = factAnswer({ topic: 'goal' }, input);
+    expect(a).toContain('¥600, 20% of your ¥3,000 goal');
+    expect(a).toContain('You still need ¥2,400');
+    expect(a).toContain('that takes about 1 month.');
+    expect(a).toContain('Your pot covers 0.2 months of spending.');
   });
 });

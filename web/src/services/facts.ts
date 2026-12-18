@@ -37,6 +37,10 @@ export interface BudgetInput {
   dim?: number;
   expenses?: Array<{ category: string; amount: number }>;
   bills?: Array<{ name: string; amount: number; frequency: string; category: string }>;
+  /** v4, optional: money already in the savings pot, the user's savings goal, and last month's expenses (whole month). */
+  savings_pot?: number;
+  savings_goal?: number;
+  prev_expenses?: Array<{ category: string; amount: number }>;
 }
 
 export interface ComputedFacts {
@@ -86,6 +90,30 @@ export interface ComputedFacts {
   wants_pct_of_income: number;
   emergency_fund_target: string;
   months_to_emergency_fund: string;
+  // v4 additions
+  days_left_in_month: number;
+  daily_spend_so_far: string;
+  /** What can still be spent this month while keeping the 20% savings target. */
+  spendable_rest_of_month: string;
+  safe_daily_spend: string;
+  needs_target_50pct: string;
+  wants_target_30pct: string;
+  needs_over_by: string;
+  wants_over_by: string;
+  subscriptions_count: number;
+  has_last_month: boolean;
+  last_month_variable: string;
+  projected_variable: string;
+  variable_vs_last_month_pct: number;
+  biggest_increase_category: string;
+  biggest_increase_amount: string;
+  has_savings_goal: boolean;
+  savings_pot: string;
+  savings_goal: string;
+  goal_remaining: string;
+  goal_progress_pct: number;
+  months_to_goal: string;
+  emergency_fund_months_covered: string;
 }
 
 export function computeFacts(b: BudgetInput): ComputedFacts {
@@ -171,6 +199,35 @@ export function computeFacts(b: BudgetInput): ComputedFacts {
       : 'n/a';
   const NA = 'n/a';
 
+  // ---- v4 additions (mirrors facts.js)
+  const daysLeft = Math.max(dim - day, 0);
+  const room = Math.max(0.8 * inc - billT - expT, 0);
+  const nSubs = bl.filter((x) => x.c === 'Subscriptions').length;
+  const prevBy: Record<string, number> = {};
+  const expBy: Record<string, number> = {};
+  let prevT = 0;
+  (b.prev_expenses || []).forEach((e) => {
+    prevBy[e.category] = (prevBy[e.category] || 0) + e.amount;
+    prevT += e.amount;
+  });
+  (b.expenses || []).forEach((e) => {
+    expBy[e.category] = (expBy[e.category] || 0) + e.amount;
+  });
+  const projVar = (expT / day) * dim;
+  let upCat: string | null = null;
+  let upAmt = 0;
+  Object.keys(expBy).forEach((k) => {
+    const d = (expBy[k] / day) * dim - (prevBy[k] || 0);
+    if (d > upAmt) {
+      upAmt = d;
+      upCat = k;
+    }
+  });
+  const hasPrev = prevT > 0;
+  const pot = (b.savings_pot ?? 0) > 0 ? (b.savings_pot as number) : 0;
+  const goalAmt = (b.savings_goal ?? 0) > 0 ? (b.savings_goal as number) : 0;
+  const goalLeft = Math.max(goalAmt - pot, 0);
+
   return {
     no_income: inc <= 0,
     has_bills: bl.length > 0,
@@ -218,6 +275,28 @@ export function computeFacts(b: BudgetInput): ComputedFacts {
     wants_pct_of_income: Math.round(pct(wants, inc)),
     emergency_fund_target: m(3 * out),
     months_to_emergency_fund: sav > 0 && out > 0 ? String(Math.ceil((3 * out) / sav)) : NA,
+    days_left_in_month: daysLeft,
+    daily_spend_so_far: m(expT / day),
+    spendable_rest_of_month: m(room),
+    safe_daily_spend: m(room / Math.max(daysLeft, 1)),
+    needs_target_50pct: m(0.5 * inc),
+    wants_target_30pct: m(0.3 * inc),
+    needs_over_by: m(Math.max(needs - 0.5 * inc, 0)),
+    wants_over_by: m(Math.max(wants - 0.3 * inc, 0)),
+    subscriptions_count: nSubs,
+    has_last_month: hasPrev,
+    last_month_variable: hasPrev ? m(prevT) : NA,
+    projected_variable: m(projVar),
+    variable_vs_last_month_pct: hasPrev ? Math.round(pct(projVar - prevT, prevT)) : 0,
+    biggest_increase_category: hasPrev && upCat ? upCat : NA,
+    biggest_increase_amount: hasPrev && upCat ? m(upAmt) : NA,
+    has_savings_goal: goalAmt > 0,
+    savings_pot: m(pot),
+    savings_goal: goalAmt > 0 ? m(goalAmt) : NA,
+    goal_remaining: goalAmt > 0 ? m(goalLeft) : NA,
+    goal_progress_pct: goalAmt > 0 ? Math.min(Math.round(pct(pot, goalAmt)), 100) : 0,
+    months_to_goal: goalAmt > 0 ? (goalLeft <= 0 ? '0' : sav > 0 ? String(Math.ceil(goalLeft / sav)) : NA) : NA,
+    emergency_fund_months_covered: out > 0 ? (pot / out).toFixed(1) : NA,
   };
 }
 

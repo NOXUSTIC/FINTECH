@@ -16,17 +16,22 @@ import { AppUser, auth, isCloud } from '../services/auth';
 import { NewBill, NewTransaction, Store } from '../services/store';
 import {
   advanceDue,
+  budgetInputForMonth,
   buildAuditEntry,
   checkPurchase,
   classifyChat,
   cleanProductQuery,
   computeRunway,
+  ENGINE_LABEL,
+  factAnswer,
+  factTopic,
   fmt,
   guessCategory,
   hashPin,
   isDuplicate,
   modelContext,
   monthFacts,
+  monthKey,
   offlineAnswer,
   ParsedTx,
   todayISO,
@@ -477,6 +482,12 @@ export const FinanceProvider: React.FC<{ user: AppUser; store: Store; initial: U
           );
           return;
         case 'question': {
+          // Topics the deployed model was not trained on are answered with exact figures from the engine.
+          const topic = factTopic(text);
+          if (topic) {
+            await agent(factAnswer(topic, budgetInputForMonth(d, monthKey(today), today)), 'T0', { provider: ENGINE_LABEL });
+            return;
+          }
           const ctx = modelContext(d, today);
           const res = await askModel(text, ctx);
           if (res) {

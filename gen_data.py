@@ -1,4 +1,4 @@
-"""Synthetic training set, v2. All figures come from facts.js (run through node), the same code the web page uses,
+"""Synthetic training set, v4 (v2 + spending room, last-month comparison, savings goal and 50/30/20 targets). All figures come from facts.js (run through node), the same code the web page uses,
 so the model only has to COPY numbers, never calculate them. Needs node: `node --version`."""
 import json, random, subprocess, sys
 random.seed(11)
@@ -24,6 +24,10 @@ Q = {
  'plan':["build me a plan to reach a 20% savings rate","make a plan so i save 20% of my income","how do i get to saving 20%","help me hit the 20% goal","give me a plan","make me a budget plan","what should my plan be","plan my budget"],
  'explain':["explain my spendings","explain my spending","where is my money going","break down my spending","show me my spending breakdown","what am i spending on","summarize my expenses","tell me about my spending"],
  'overview':["what do you think about my spendings","give me some suggestions","how is my financial health","rate my finances","what do you think","give me advice","give me proper areas to spend my money","how am i doing financially","any advice"],
+ 'room':["how much can i still spend this month","how much can i spend per day","what is my daily budget","how much is left to spend","how much can i spend and still save 20%","what is safe to spend this month","what's my spending limit for the rest of the month"],
+ 'trend':["am i spending more than last month","how does this month compare to last month","compared to last month how am i doing","is my spending going up","am i spending more than usual","what changed since last month"],
+ 'goal':["how close am i to my savings goal","when will i reach my goal","how is my savings goal going","how many months of expenses does my savings cover","is my emergency fund enough","how is my savings pot doing"],
+ 'split':["explain the 50/30/20 rule for my income","what should my needs and wants be","how do my needs vs wants compare","what are my 50/30/20 targets","am i within 50/30/20"],
  'chat':["okay","ok","thanks","thank you","great","hello","hi","hey","cool","got it","nice","good"],
  'off':["which stock should i buy","should i take a loan to invest","how do i file my taxes","is crypto a good idea","what is the weather","tell me a joke","who won the match"]}
 def phrase(intent):
@@ -51,7 +55,15 @@ def make():
             c = random.choice(list(EXPS)); names,lo,hi = EXPS[c]
             nm = random.choice(ODD) if random.random() < .03 else random.choice(names)
             exps.append(dict(date="2026-10-%02d"%random.randint(1,day),name=nm,category=c,amount=rnd(base*random.uniform(lo,hi)*stress*random.uniform(.4,1.1),max(k,1))))
-    return dict(currency=cur,income=inc,day=day,dim=dim,bills=bills,expenses=exps)
+    prev = []
+    if random.random() < .75:
+        for _ in range(random.randint(6,22)):
+            c = random.choice(list(EXPS)); names,lo,hi = EXPS[c]
+            prev.append(dict(category=c,amount=rnd(base*random.uniform(lo,hi)*stress*random.uniform(.5,1.3),max(k,1))))
+    goal = rnd(base*random.uniform(1,12),100*k) if random.random() < .7 else 0
+    pot = rnd(base*random.uniform(0,6),10*k) if random.random() < .8 else 0
+    return dict(currency=cur,income=inc,day=day,dim=dim,bills=bills,expenses=exps,prev_expenses=prev,savings_pot=pot,savings_goal=goal)
+def months(n): return "1 month" if n == "1" else f"{n} months"
 def ans(f, intent):
     R = random.choice
     if intent == 'chat':
@@ -85,6 +97,36 @@ def ans(f, intent):
         L.append(f"At this pace you will spend {f['projected_month_end']} by month end against {f['income']} of income, about {f['projected_over_by']} over. Cut variable spending by about {f['extra_cut_per_remaining_day']} per remaining day to break even." if f['over_budget']
                  else f"You are on pace to spend {f['projected_month_end']} and keep about {f['projected_left']}. That is a {f['projected_savings_rate_pct']}% savings rate against the 20% guide.")
         L.append(f"Your financial health score is {f['health_score']} out of 100.")
+    elif intent == 'room':
+        if f['meets_20pct_goal']:
+            L.append(f"You can still spend {f['spendable_rest_of_month']} this month and keep your 20% savings target of {f['target_20pct']}. That is about {f['safe_daily_spend']} a day for the {f['days_left_in_month']} days left." if f['days_left_in_month'] > 0
+                     else f"You can still spend {f['spendable_rest_of_month']} today and keep your 20% savings target of {f['target_20pct']}.")
+        else:
+            L.append(f"There is no room left this month if you want to keep the 20% savings target: bills and spending so far come to {f['total_spent_incl_bills']} of your {f['income']} income, and the guide needs {f['savings_gap_to_20pct']} more saved.")
+        if f['has_expenses']: L.append(f"So far you are spending about {f['daily_spend_so_far']} a day on everyday costs.")
+        if not f['meets_20pct_goal'] and f['top_flexible_category'] != 'n/a':
+            L.append(f"The easiest place to cut is {f['top_flexible_category']} at {f['top_flexible_amount']}; a 20% cut frees {f['top_flexible_cut_20pct']}.")
+    elif intent == 'trend':
+        if not f['has_last_month']: return "I have no spending recorded for last month, so I cannot compare yet. Once last month has expenses in it, ask again."
+        d = f['variable_vs_last_month_pct']
+        L.append(f"At this pace your everyday spending will reach {f['projected_variable']} this month, against {f['last_month_variable']} last month" + (f", {d}% more." if d > 0 else f", {-d}% less." if d < 0 else ", about the same."))
+        if f['biggest_increase_category'] != 'n/a': L.append(f"The biggest increase is {f['biggest_increase_category']}, about {f['biggest_increase_amount']} more than last month at this pace.")
+        L.append("Bills are not included in this comparison.")
+    elif intent == 'goal':
+        if f['has_savings_goal']:
+            L.append(f"Your savings pot holds {f['savings_pot']}, {f['goal_progress_pct']}% of your {f['savings_goal']} goal.")
+            if f['months_to_goal'] == '0': L.append("You have reached your goal.")
+            elif f['months_to_goal'] == 'n/a': L.append(f"You still need {f['goal_remaining']}, but you are not saving anything this month, so the goal is not getting closer yet.")
+            else: L.append(f"You still need {f['goal_remaining']}. At this month's savings of {f['left_to_save']}, that takes about {months(f['months_to_goal'])}.")
+        else: L.append(f"You have not set a savings goal yet. Add one in Settings and I can track it. Your savings pot holds {f['savings_pot']}.")
+        if f['emergency_fund_months_covered'] != 'n/a':
+            c = f['emergency_fund_months_covered']
+            L.append(f"Your pot covers {'1 month' if c == '1.0' else c + ' months'} of spending. A common safety target is 3 months, {f['emergency_fund_target']}.")
+    elif intent == 'split':
+        L.append(f"For your income of {f['income']}, the 50/30/20 guide is: needs up to {f['needs_target_50pct']}, wants up to {f['wants_target_30pct']}, and at least {f['target_20pct']} saved.")
+        L.append(f"Right now needs take {f['needs_pct_of_income']}% of income" + (f", {f['needs_over_by']} over the guide" if f['needs_pct_of_income'] > 50 else ", within the guide")
+                 + f", and wants take {f['wants_pct_of_income']}%" + (f", {f['wants_over_by']} over the guide." if f['wants_pct_of_income'] > 30 else ", within the guide."))
+        L.append(f"You are saving {f['savings_rate_pct']}%, which meets the 20% guide." if f['meets_20pct_goal'] else f"You are saving {f['savings_rate_pct']}%, so the 20% guide needs {f['savings_gap_to_20pct']} more.")
     elif intent == 'explain':
         L.append(f"So far you have spent {f['spent_so_far']} plus {f['bills_per_month']} in bills, {f['total_spent_incl_bills']} in total.")
         L.append(f"Your biggest areas are: {f['spending_breakdown']}.")
@@ -109,10 +151,10 @@ def ans(f, intent):
     return "\n".join(L)
 def build(n):
     bases = [make() for _ in range(n)]
-    facts = json.loads(subprocess.run(['node','facts_cli.js'],input=json.dumps(bases),capture_output=True,text=True,check=True).stdout)
+    facts = json.loads(subprocess.run(['node','facts_cli.js'],input=json.dumps(bases),capture_output=True,text=True,encoding='utf-8',check=True).stdout)
     rows = []
     for b, f in zip(bases, facts):
-        intent = random.choices(['save','bills','track','plan','explain','overview','chat','off'],[3,3,3,3,3,3,1.5,1.5])[0]
+        intent = random.choices(['save','bills','track','plan','explain','overview','room','trend','goal','split','chat','off'],[3,3,3,3,3,3,3,2.5,2.5,2,1.5,1.5])[0]
         ctx = dict(facts=f,bills=b['bills'],expenses_this_month=b['expenses'][-20:])
         prompt = INSTR+"\n\n<finance_data>"+json.dumps(ctx,ensure_ascii=False,separators=(',',':'))+"</finance_data>\n\nQuestion: "+phrase(intent)
         rows.append({"messages":[{"role":"user","content":prompt},{"role":"assistant","content":ans(f,intent)}]})

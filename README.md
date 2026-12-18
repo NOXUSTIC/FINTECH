@@ -151,7 +151,7 @@ On Windows, run `npm test` from PowerShell or cmd. Under Git Bash, Vitest can lo
 └── evidence/                      # Artifacts from the earlier demo build (kept for reference)
 ```
 
-`web/src/services/facts.ts` is a port of `facts.js`. Keep the two in sync, because the model was trained on `facts.js` output.
+`web/src/services/facts.ts` is a port of `facts.js`. Keep the two in sync, because the model was trained on `facts.js` output. `web/src/services/facts.parity.test.ts` runs both on 500 random budgets and fails if they differ.
 
 ## Train your own model (Linux, NVIDIA GPU)
 
