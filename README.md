@@ -1,112 +1,161 @@
-# ProAct Personal Finance & Runway Assistant
+# ProAct Finance
 
-**Code does the math, the model writes the words.**
+**Know what is safe to spend before you spend it.**
 
-A personal-finance assistant where every number comes from a deterministic engine (`facts.js`) and the LLM only turns those values into sentences. The model never calculates, so it cannot hallucinate a figure.
+ProAct is a personal-finance app with accounts. It tracks your income, bills and spending, works out how much you can safely spend until payday, checks purchases before you make them, and answers questions through a private fine-tuned model.
 
-## How it works
+**Code does the math, the model writes the words.** Every number comes from a deterministic engine (`facts.js` / `facts.ts` / `engine.ts`). The model only turns those values into sentences.
+
+## Features
+
+- **Accounts.** Email and password sign-up, sign-in and password reset (Supabase Auth). Each user's data is isolated by Postgres row-level security.
+- **Onboarding.** Set income, payday, balances, savings goal, daily baseline, bills and a payment PIN.
+- **Home.** Safe to spend per day and until payday, a projected balance chart up to payday, shortfall warnings, bills due before payday, and recent spending.
+- **Activity.** Add, edit, delete and search transactions. Import Alipay / WeChat Pay CSV exports or pasted bank SMS (English or Chinese). Duplicates are merged and uncertain rows are marked for review.
+- **Can I buy this?** A verdict (Buy / Wait 24 hours / Wait until payday / Cheaper option) based on your runway, need level and 20% savings target. It suggests ways to close a gap and records the purchase if you go ahead.
+- **Insights.** Spending by category, the 50/30/20 check, bills vs income, subscriptions with price-rise alerts, and a health score, for any month.
+- **Assistant.** Answers questions using the fine-tuned **finance-llm**.
+  - "move ¥200 to savings": you approve it, within a daily limit.
+  - "pay Electricity": you confirm with your PIN.
+  - Instructions hidden in messages or imported data are blocked.
+  - Chat history is saved.
+- **Security.** Permission tiers T0–T4, and an append-only SHA-256 hash-chained audit log that the database itself verifies.
+- **Settings.** Edit your profile and budget, manage bills, change PIN or password, export all data as JSON, delete your account.
+- **No real money moves.** Savings moves and bill payments are records you control. ProAct never connects to a bank.
+
+## Architecture
 
 ```
-User input ──► facts.js (50/30/20, safe-to-spend, purchase math, projections, health score)
-                  │
-                  ▼
-             `facts` object ──► LLM (api/chat.js proxy) ──► copies values into prose
-                  │
-                  └──► Web UI renders the same numbers directly
+React app (web/) ──► Supabase (Auth + Postgres with RLS)         profiles, bills, transactions,
+       │                                                         transfers, chat_messages, audit_log
+       │
+       └── questions ──► api/chat.js (Vercel) ──► your vLLM server running finance-llm
+                         checks the session, builds the training-format prompt
 ```
 
-- `facts.js` computes the savings gap, 20% cuts, yearly-to-monthly conversion, projections and health score.
-- The web app, `gen_data.py` and `facts_cli.js` all use the same engine, so training data and live serving see identical inputs.
-- `web/src/services/facts.ts` is the TypeScript port of `facts.js`. Keep the two in sync.
-- Security tiers (T0–T4), blocked actions and known limits are in [`docs/SECURITY_SELF_ASSESSMENT.md`](docs/SECURITY_SELF_ASSESSMENT.md).
-- The system diagram, safe-to-spend formula and facts engine are in [`docs/TECHNICAL_DOCUMENTATION.md`](docs/TECHNICAL_DOCUMENTATION.md).
+Details are in [docs/TECHNICAL_DOCUMENTATION.md](docs/TECHNICAL_DOCUMENTATION.md): the formulas, purchase rules, permission gate and audit chain. Risks and limits are in [docs/SECURITY_SELF_ASSESSMENT.md](docs/SECURITY_SELF_ASSESSMENT.md).
+
+## Quick start (local mode, no setup)
+
+```bash
+cd web
+npm install
+npm run dev          # http://localhost:3000
+```
+
+Without Supabase settings, the app runs in **local mode**: one user, with data saved in the browser. The assistant answers with a built-in summary until a model server is connected (see below).
+
+To use the model locally, put `LLM_URL` / `LLM_KEY` in a root `.env` and run `node dev_api.js` alongside `npm run dev`. The Vite dev server forwards `/api` to it.
+
+## Production setup
+
+### 1. Database and accounts (Supabase)
+
+1. Create a project at [supabase.com](https://supabase.com).
+2. Open **SQL Editor**, paste [supabase/schema.sql](supabase/schema.sql), and run it. This creates the tables, row-level security, the audit-chain trigger and `delete_my_account()`.
+3. Under **Authentication → URL Configuration**, set the Site URL to your deployed address (needed for confirmation and reset emails).
+4. From **Project Settings → API**, copy the project URL and the `anon` public key.
+
+For local development with accounts, create `web/.env.local`:
+
+```bash
+VITE_SUPABASE_URL=https://<project>.supabase.co
+VITE_SUPABASE_ANON_KEY=<anon key>
+```
+
+### 2. The model (finance-llm)
+
+The assistant runs on our own fine-tuned model: Qwen2.5-1.5B-Instruct, LoRA-trained on `facts.js` output.
+
+| What | Link |
+|---|---|
+| Model, ready to run (GGUF: Q8_0 1.65 GB, Q4_K_M 0.99 GB) | [SaadatTRINO/finance-llm-gguf](https://huggingface.co/SaadatTRINO/finance-llm-gguf) (public) |
+| Model weights (merged, fp16) | [SaadatTRINO/fintech](https://huggingface.co/datasets/SaadatTRINO/fintech) (private; needed only for vLLM on a GPU) |
+| Training data (`train.jsonl`, `val.jsonl`) | [SaadatTRINO/finance-llm-data](https://huggingface.co/datasets/SaadatTRINO/finance-llm-data) |
+
+The model is served by the **ProAct model API**, [server/app.py](server/app.py): a FastAPI service in front of vLLM. vLLM listens only on `127.0.0.1:8001`, and FastAPI is the only public endpoint. FastAPI adds:
+
+- **Auth:** API-key authentication (`Authorization: Bearer <API_KEY>`).
+- **Abuse limits:** per-client rate limiting and request-size limits.
+- **Number check:** every number in an answer is checked against the facts it was given, using the same rule as `eval.py`. The result is returned as `proact.unverified_numbers`, and the app labels answers "numbers verified" or "⚠ n unverified numbers".
+- **Health check:** `GET /health`, for uptime monitoring.
+
+Endpoints:
+- `POST /v1/chat/completions`: OpenAI-compatible, used by `api/chat.js`.
+- `POST /v1/answer`: takes `{question, context}`.
+
+Ways to run it:
+
+| Where | How |
+|---|---|
+| **Free, always on (CPU)** | **[server/DEPLOY_FREE.md](server/DEPLOY_FREE.md)**: Oracle Cloud Always Free ARM VM, or Hugging Face Spaces, using [server/Dockerfile.cpu](server/Dockerfile.cpu). This runs llama.cpp with an 8-bit GGUF of the model, which the container converts automatically on first start. Answers take ~15–60 s. |
+| **Colab GPU (testing)** | Open [colab/finance_llm_server.ipynb](colab/finance_llm_server.ipynb) in VS Code, then *Select Kernel → Colab → T4 GPU → Run All*. It installs everything, downloads the model, runs an accuracy check, and prints `LLM_URL` / `LLM_KEY` for a temporary HTTPS tunnel. |
+| **Any GPU server (permanent)** | `docker build -t proact-llm server/` then `docker run --gpus all -p 8000:8000 -e API_KEY=<secret> -v llm-models:/models proact-llm`. The model downloads from Hugging Face on first start. Put it behind HTTPS (a reverse proxy or a named Cloudflare tunnel). |
+
+Then set `LLM_URL=https://<host>/v1` and `LLM_KEY=<secret>`. Server tests: `pip install -r server/requirements.txt pytest && API_KEY=x pytest server/`. After editing `server/app.py`, run `python colab/build_notebook.py` to refresh the notebook's embedded copy.
+
+`api/chat.js` sends each question in the exact prompt format the model was trained on. No third-party LLM is used.
+
+### 3. Deploy (Vercel)
+
+Set these in **Vercel → Project → Settings → Environment Variables**:
+
+| Variable | Value |
+|---|---|
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | From step 1. Used by the browser build and by `/api/chat` to accept only signed-in users. |
+| `LLM_URL` | Public address of your vLLM server, e.g. `https://gpu.example.com/v1` |
+| `LLM_KEY` | The `--api-key` you gave vLLM |
+| `LLM_MODEL` | `finance-llm` (default) |
+
+Then run `vercel --prod`. Build and routes are configured in [vercel.json](vercel.json). Vercel cannot host the model, so the vLLM server needs its own GPU machine. To test the whole stack locally, use `vercel dev` with the same variables in a root `.env`.
+
+## Tests
+
+```bash
+cd web
+npm test         # engine tests: runway, facts, purchase rules, CSV/SMS parsing, chat intent, audit chain, PIN
+npm run lint     # TypeScript
+npm run build
+```
+
+On Windows, run `npm test` from PowerShell or cmd. Under Git Bash, Vitest can load itself twice because of drive-letter casing, and then it fails with "failed to find the current suite".
 
 ## Project structure
 
 ```
 .
-├── api/                             # Vercel serverless backend
-│   └── chat.js                      # Serverless LLM proxy (OpenAI-compatible, e.g. DeepSeek)
-├── docs/                            # In-depth architectural & security specifications
-│   ├── TECHNICAL_DOCUMENTATION.md   # System diagram, safe-to-spend formula, facts engine
-│   └── SECURITY_SELF_ASSESSMENT.md  # T0-T4 tiers, blocked actions, known risks & limits
-├── evidence/                        # Empirical test & execution artifacts
-│   ├── execution-report.md          # 7-scenario execution verification
-│   ├── audit-log-sample.json        # Exported SHA-256 audit hash chain
-│   └── test-output.txt              # npm install, test, and build console log
-├── facts.js                         # Universal deterministic finance engine (50/30/20 & purchase math)
-├── facts_cli.js                     # CLI wrapper for testing facts.js
-├── pricing.py                       # Live product pricing scraper & discovery (DuckDuckGo / Brave)
-├── products.json                    # Pinned product URLs and store overrides
-├── serve_local.py                   # Lightweight local Python server (serves web app + /api)
-├── index.html                       # Classic standalone single-file dashboard
-├── vercel.json                      # Vercel build & route deployment configuration
-├── web/                             # Modern React UI (ProAct Personal Finance & Runway Assistant)
-│   ├── index.html                   # React SPA entry point
-│   ├── package.json                 # React 19, Tailwind CSS v4, Lucide, Motion, Vitest, Vite
-│   ├── vite.config.ts               # Vite bundling and dev proxy configuration
+├── api/chat.js                    # Vercel function: auth check, rate limit, prompt in training format → model API
+├── server/                        # ProAct model API: FastAPI in front of vLLM (GPU: Dockerfile) or llama.cpp (CPU: Dockerfile.cpu)
+├── colab/                         # Colab GPU notebook (generated by build_notebook.py) that runs server/ on a T4
+├── dev_api.js                     # Serves api/*.js on :3001 for `npm run dev` (no Vercel CLI needed)
+├── supabase/schema.sql            # Tables, row-level security, audit-chain trigger, account deletion
+├── web/                           # React 19 + Vite + Tailwind v4 app
 │   └── src/
-│       ├── App.tsx                  # Main application wrapper
-│       ├── components/              # Modular UI screens (Home, Purchase Check, Insights, Agent, Security)
-│       ├── context/                 # React FinanceContext state management
-│       ├── scripts/                 # Evidence generation scripts
-│       ├── services/                # Service layer
-│       │   ├── api.ts               # Centralized API service with offline fallbacks
-│       │   ├── api.test.ts          # Vitest test suite
-│       │   └── facts.ts             # TypeScript port of facts.js single-source-of-truth
-│       └── types/                   # TypeScript domain definitions
-├── wechat_server.py                 # Optional WeChat assistant bridge
-├── train.py                         # LoRA fine-tuning training script
-├── gen_data.py                      # Training dataset generator (uses node + facts.js)
-├── eval.py                          # Evaluation benchmark script
-└── sample_preview.jsonl             # Sample synthetic dataset preview
+│       ├── App.tsx                # Auth bootstrap → onboarding → main app
+│       ├── context/FinanceContext.tsx  # State, permission tiers, audit logging
+│       ├── services/
+│       │   ├── engine.ts          # Runway, insights, purchase verdicts, import parsing, chat intent, audit hashes, PIN
+│       │   ├── facts.ts           # TypeScript port of facts.js
+│       │   ├── store.ts           # SupabaseStore / LocalStore
+│       │   ├── auth.ts            # Supabase Auth (or local mode)
+│       │   ├── remote.ts          # /api/chat and /api/price calls
+│       │   └── engine.test.ts     # Vitest suite
+│       ├── components/            # auth, onboarding, home, activity, check, insights, agent, settings, security, import
+│       └── types/finance.ts       # Domain types (match the database columns)
+├── docs/                          # Technical documentation and security self-assessment
+├── facts.js, facts_cli.js         # Original JS engine (used by gen_data.py and the classic dashboard)
+├── gen_data.py, train.py, eval.py # Training-data generation, LoRA fine-tune, evaluation
+├── index.html, serve_local.py     # Classic single-file dashboard + local Python server (with /api/price)
+├── pricing.py, products.json      # Optional live price lookup
+├── wechat_server.py               # Optional WeChat bridge
+└── evidence/                      # Artifacts from the earlier demo build (kept for reference)
 ```
 
-## Quick start
-
-### 1. Test the engine
-
-```bash
-node facts_cli.js
-```
-
-### 2. Run the web app (React)
-
-```bash
-cd web
-npm install
-npm run dev        # Vite dev server, proxies /api
-npm test           # Vitest
-npm run build      # production build
-```
-
-### 3. Run the classic dashboard
-
-```bash
-python serve_local.py
-```
-
-`index.html` loads `facts.js` from the same folder, so always deploy both files together.
-
-## LLM backend
-
-`api/chat.js` is a serverless proxy for any OpenAI-compatible endpoint (DeepSeek, a local vLLM server, etc.). The API key stays server-side and is never shipped to the browser.
-
-Create a `.env` file in the repo root:
-
-```bash
-LLM_URL=http://localhost:8000/v1
-```
-
-Then run locally with the Vercel CLI:
-
-```bash
-vercel dev
-```
-
-Deploy with `vercel --prod`. Build and route settings live in `vercel.json`.
+`web/src/services/facts.ts` is a port of `facts.js`. Keep the two in sync, because the model was trained on `facts.js` output.
 
 ## Train your own model (Linux, NVIDIA GPU)
+
+To skip generation, download the published dataset instead: `huggingface-cli download SaadatTRINO/finance-llm-data --repo-type dataset --local-dir .`
 
 ```bash
 conda activate fin
@@ -117,34 +166,18 @@ tail -f train.log
 python eval.py                                               # run after "saved finance-llm-merged"
 ```
 
-`train.py` uses batch size 4 × gradient accumulation 4. If you hit **CUDA out of memory**, switch to 2 × 8.
-
-### Serve the fine-tuned model
-
-```bash
-conda activate serve
-vllm serve ./finance-llm-merged --served-model-name finance-llm --port 8000
-echo "LLM_URL=http://localhost:8000/v1" > .env && vercel dev
-```
+`train.py` uses batch size 2 × gradient accumulation 8.
 
 ## Optional components
 
 | Component | Purpose |
 |---|---|
-| `pricing.py` + `products.json` | Live product price lookup via DuckDuckGo / Brave, with pinned URLs and per-store overrides |
-| `wechat_server.py` | Bridges the assistant to WeChat |
-
-## Evidence
-
-Everything in `evidence/` is reproducible: the 7-scenario execution report, a sample SHA-256 audit hash chain, and the console log from install, test and build. Scripts that regenerate it are in `web/src/scripts/`.
-
-## Security
-
-Actions are classified into tiers T0–T4. Some actions are blocked outright, and known risks are listed openly. See [`docs/SECURITY_SELF_ASSESSMENT.md`](docs/SECURITY_SELF_ASSESSMENT.md).
+| `pricing.py` + `products.json` | Live product price lookup (DuckDuckGo / Brave). Purchase checks use it when the app is served by `serve_local.py`. |
+| `wechat_server.py` | Bridges the assistant to a WeChat Official Account |
 
 ## Disclaimer
 
-This project provides general budgeting and planning information.
+ProAct provides general budgeting and planning information, not licensed financial advice. It does not move real money.
 
 ## License
 

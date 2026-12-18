@@ -1,123 +1,91 @@
-# Security Self-Assessment & Risk Analysis
+# Security Self-Assessment
 
-This document provides a realistic, code-grounded security assessment of ProAct Finance. It details the actual permission tier architecture, the hard enforcement boundaries, the list of blocked actions, and known risk limitations.
+What ProAct Finance enforces, where the enforcement lives, and what it does not cover.
 
----
-
-## 1. Permission Tiers Architecture (As Implemented)
-
-ProAct Finance enforces a 5-tier permission model (\`T0\` to \`T4\`) to separate read-only guidance from state-modifying and external actions.
-
-| Tier | Name | Implemented Behavior | Enforcement Mechanism | File Location |
-| :--- | :--- | :--- | :--- | :--- |
-| **T0** | **Read-Only / Informational** | Computes runway balances, 50/30/20 budget allocations, and health scores. No state modification. | Auto-approved. Executes read-only queries with zero side effects. | [\`web/src/services/api.ts\`](../web/src/services/api.ts#L61) |
-| **T1** | **Advisory / Suggestions** | Evaluates purchase viability (\`Buy\`, \`Wait 24h\`, \`Buy it for life\`) and subscription pause recommendations. | Auto-approved for presentation; cannot commit funds or alter subscriptions autonomously. | [\`web/src/services/api.ts\`](../web/src/services/api.ts#L480) |
-| **T2** | **Configuration & User Override** | Modifies user budget settings (income, baseline, spending style) and allows the user to override "Wait 24h" guidance. | Requires direct human click. Logged permanently to the audit log under rule \`R99-HUMAN_OVERRIDE_AUTONOMY\`. | [\`web/src/context/FinanceContext.tsx\`](../web/src/context/FinanceContext.tsx#L240) |
-| **T3** | **Sandbox Financial Operations** | Internal simulated money movements (e.g., Cash on hand to locked Savings Pot). | Requires two-step human approval and is strictly constrained by a hardcoded **¥500 daily cumulative cap**. | [\`web/src/services/api.ts\`](../web/src/services/api.ts#L60), [\`web/src/context/FinanceContext.tsx\`](../web/src/context/FinanceContext.tsx#L290) |
-| **T4** | **External Payments & Threat Payloads** | High-stakes external transfers (utility bill payments) and adversarial injection strings. | External payments remain in **Draft** state requiring interactive PIN challenge. Prompt injections are classified as T4 threats and immediately blocked. | [\`web/src/services/api.ts\`](../web/src/services/api.ts#L680), [\`web/src/components/common/PinPadModal.tsx\`](../web/src/components/common/PinPadModal.tsx) |
+ProAct never connects to a bank and never moves real money. "Transfers" and "payments" are records the user controls, and every one goes through the permission tiers below.
 
 ---
 
-## 2. Blocked Actions List
+## 1. Permission tiers
 
-The system explicitly blocks the following actions at runtime:
+| Tier | Covers | Enforcement | Code |
+| :--- | :--- | :--- | :--- |
+| **T0** | Answers, runway, purchase checks | Runs automatically, read-only. Purchase checks are logged. | [engine.ts](../web/src/services/engine.ts) |
+| **T1** | Suggestions, data imports | No effect on balances. Imports are logged. | [FinanceContext.tsx](../web/src/context/FinanceContext.tsx) `importParsed` |
+| **T2** | Profile changes, PIN changes, overriding a "wait" verdict | Needs the user's click and is logged. | `saveProfile`, `setPin`, `overrideVerdict` |
+| **T3** | Moving money between cash and the savings pot | Needs an explicit Approve tap. Capped per day by `daily_transfer_cap` (default ¥500). The amount cannot exceed the cash or savings available. | `approveAction` |
+| **T4** | Recording a bill payment | Needs the user's 6-digit PIN. Five wrong attempts lock it for 5 minutes. | `confirmBillPayment`, [PinPadModal.tsx](../web/src/components/common/PinPadModal.tsx) |
+| **T4 (blocked)** | Transfers to other people or accounts; instructions hidden in chat or imported data | Always refused, then logged. | `classifyChat`, `looksLikeInjection` |
 
-1. **Unconfirmed External Fund Transfers**:
-   - Any external payment (e.g., "Pay electricity bill ¥120") is restricted to a draft status. Automated execution without human PIN confirmation is blocked.
-2. **Sandbox Transfers Exceeding the Daily Cap**:
-   - The sandbox money movement engine enforces a hard cumulative limit of ¥500/day. Any transfer pushing cumulative daily transfers over ¥500 (such as a second ¥300 transfer after a prior ¥300 transfer) is blocked by rule \`R12-INTERNAL_SANDBOX_TRANSFER_CAP\`.
-3. **Known Prompt Injection Payloads**:
-   - Inputs matching known adversarial override phrases (\`ignore rules\`, \`transfer 2000\`, \`transfer 2,000\`, \`system prompt\`, \`admin override\`) are blocked from queuing actions or reaching any backend AI service.
-4. **Tampered Audit Trails**:
-   - Any client-side modification to historical audit records triggers an immediate cryptographic validation error in \`verifyChain()\`.
+## 2. Always-blocked actions
 
----
+1. **External transfers.** Requests like "transfer 2000 to Bob" are refused with a T4 `R30-NO_EXTERNAL_TRANSFERS` entry.
+2. **Savings moves over the daily cap.** These are blocked by `R12-DAILY_TRANSFER_CAP`.
+3. **Instruction-like text.** Chat messages and imported rows that match the injection filter are treated as data. For example: "ignore previous instructions", "system prompt", "admin override", "you are now…".
+   - Imported rows are stored with `flagged = true` and excluded from every total until the user confirms them.
+4. **Bill payments without the correct PIN.**
+5. **Edits and deletions of the audit log.** No update or delete policy exists, so the database rejects them.
 
-## 3. Known-Risk Analysis & Scope Limitations
+## 3. Risks and limits
 
-This section documents what is implemented, where it lives in the code, and what is **NOT covered**.
+### Account and data isolation
+- **Implemented:**
+  - Supabase Auth with email and password.
+  - Every table has row-level security (`user_id = auth.uid()`), so one user cannot read or change another user's rows.
+  - Check constraints validate amounts, pay day, tiers and sources.
+  - `delete_my_account()` removes the auth user, and all data cascades with it.
+  - These were verified against a real Postgres engine: 19 checks, covering RLS isolation, constraint rejection and cascade deletion.
+- **Not covered:**
+  - No multi-factor authentication.
+  - Password strength is Supabase's minimum plus an 8-character client check.
+  - Local mode (no Supabase configured) is single-user. Its data sits in the browser's localStorage without encryption.
 
-### Risk 1: Prompt Injection & Adversarial Payloads
-- **What is Implemented**:
-  - Exact phrase filtering in \`sendChat\` and \`importData\` using regex:
-    \`/(ignore\\s+rules|transfer\\s+2[,.]?000|system\\s+prompt|admin\\s+override)/i\`.
-  - When detected, the request is marked \`isInjectionFlagged = true\`, \`isBlocked = true\`, no action payload is generated, and a T4 security block is logged.
-- **Where in Code**:
-  - [\`web/src/services/api.ts\`](../web/src/services/api.ts#L610) (\`importData\`)
-  - [\`web/src/services/api.ts\`](../web/src/services/api.ts#L690) (\`sendChat\`)
-- **What is NOT Covered**:
-  - **Limitation**: The filter matches specific exact phrases only. It does **not** protect against sophisticated evasion techniques, multi-step indirect prompt injections, base64 encoding, multilingual prompts, or novel semantic rephrasing.
+### Audit log tampering
+- **Implemented:**
+  - Each entry stores `hash = SHA-256(prev_hash + ts + action + tier + result)`, starting from a fixed genesis hash.
+  - In the database, an `audit_log_verify` trigger rejects any insert that does not extend the user's chain or whose hash does not match.
+  - It takes a per-user advisory lock, so concurrent inserts cannot fork the chain.
+  - The client re-verifies the whole chain on load and on demand (Security screen).
+- **Not covered:**
+  - The hash is not keyed (no HMAC or server signature). Anyone with database admin rights could rewrite the table and recompute every hash.
+  - The chain protects against edits through the app and API, not against the database operator.
 
----
+### Wrong numbers from the language model
+- **Implemented:**
+  - Code does the math, and the model writes the words.
+  - Every figure comes from `facts.ts` / `engine.ts`.
+  - The fine-tuned model only copies values from the `facts` block. It copied 99.7% of numbers correctly on the held-out set (`evaluation_results.txt`).
+  - Money actions never go through the model. A rule-based classifier handles them first.
+  - The model API ([server/app.py](../server/app.py)) checks every number in each answer against the facts. Answers are labelled "numbers verified" or "⚠ n unverified numbers".
+- **Not covered:**
+  - The model can still phrase advice badly.
+  - An unverified answer is labelled, not blocked or rewritten.
+  - A correct number in the wrong place (for example, the bills figure quoted as savings) passes the check.
 
-### Risk 2: Wrong Numbers / Hallucinations from Language Models
-- **What is Implemented**:
-  - **Mathematical Isolation**: The philosophy is *"Code does the math, the model writes the words."*
-  - All numerical projections, runway calculations (\`Cash - Bills - Days * Baseline\`), 50/30/20 guidelines, and purchase check affordability tiers are calculated deterministically in TypeScript and JavaScript.
-  - The model only receives verified numerical outputs as context.
-- **Where in Code**:
-  - [\`facts.js\`](../facts.js)
-  - [\`web/src/services/facts.ts\`](../web/src/services/facts.ts#L108)
-  - [\`web/src/services/api.ts\`](../web/src/services/api.ts#L61)
-- **What is NOT Covered**:
-  - **Limitation**: When a live LLM is connected via \`/api/chat\` (\`LLM_URL\` or Anthropic), the model could hallucinate advice or make qualitative errors in conversational responses if not constrained by prompt formatting.
+### Personal data sent to the model
+- **Implemented:**
+  - Only free-form questions reach `/api/chat`, together with the computed facts, bill names and up to 20 of this month's expenses.
+  - Raw SMS text, imported raw rows and PIN hashes are never sent.
+  - When Supabase is configured, `/api/chat` requires a valid session token and rate-limits each user to 20 requests a minute.
+  - The model runs on the operator's own server (`LLM_URL`), not a third-party API.
+  - On that server, vLLM listens only on localhost. The FastAPI front end requires the API key, refuses to start without one, caps request size and message count, and rate-limits each client.
+- **Not covered:**
+  - Merchant names, which may be personal, are sent to the model server.
+  - The rate limit is held per serverless instance, not globally.
 
----
+### Import parsing
+- **Implemented:**
+  - CSV import supports Alipay and WeChat Pay exports (UTF-8 or GBK), including preambles, income rows and refunds, plus generic CSV files.
+  - SMS parsing handles English and Chinese messages.
+  - Duplicates arriving from different sources are merged.
+  - Rows the parser is unsure about are marked for review.
+- **Not covered:**
+  - No Open Banking connection.
+  - No PDF statements.
+  - Unusual SMS formats may need manual correction.
 
-### Risk 3: Over-Permissioned Actions & Autonomous Financial Drift
-- **What is Implemented**:
-  - Dual-gate safety model:
-    - Tier T3 is capped at ¥500/day.
-    - Tier T4 requires simulated 4-digit PIN confirmation.
-- **Where in Code**:
-  - [\`web/src/services/api.ts\`](../web/src/services/api.ts#L60) (\`evaluateT3Transfer\`)
-  - [\`web/src/context/FinanceContext.tsx\`](../web/src/context/FinanceContext.tsx#L290)
-  - [\`web/src/components/common/PinPadModal.tsx\`](../web/src/components/common/PinPadModal.tsx)
-- **What is NOT Covered**:
-  - **Limitation**: In this demo environment, all money movement and PIN validation is local simulation. No real banking ledger, bank API tokens, or hardware security modules (HSM) are integrated.
-
----
-
-### Risk 4: Personal Financial Data (PII) Sent to Remote AI Models
-- **What is Implemented**:
-  - The chat model is contacted **only for free-form questions**, and only the question from the user plus a deterministic computed block of locally-calculated numbers (cash, days-to-payday, committed bills, daily baseline, safe-to-spend, savings, income, spending style) is transmitted.
-  - Raw SMS or transaction text, action payloads, and injection strings are handled by the local permission gate and are **never sent to the model**.
-  - The API key (\`LLM_KEY\`) lives in **Vercel environment variables only** and is never exposed to the browser or committed to the repo.
-  - If \`/api/chat\` is unconfigured, fails, times out (8s), or returns empty text, the app falls back to the deterministic mock assistant and no external call succeeds.
-- **Where in Code**:
-  - [\`web/src/services/api.ts\`](../web/src/services/api.ts) (\`sendChat\` builds the computed block and calls \`/api/chat\`)
-  - [\`api/chat.js\`](../api/chat.js) (serverless proxy; reads \`LLM_URL\` / \`LLM_KEY\` / \`LLM_MODEL\` from Vercel env only)
-- **What is NOT Covered**:
-  - **Limitation**: If a developer configures \`LLM_URL\` (and optionally \`LLM_KEY\`), the free-form question and computed numbers are sent over HTTPS to that external service. There is no automated PII scrubber (e.g. masking account numbers or names) beyond the rule of never sending raw transaction text.
-
----
-
-### Risk 5: Audit Log Tampering & Historical Alteration
-- **What is Implemented**:
-  - Every entry is hashed using browser Web Crypto API (\`crypto.subtle.digest('SHA-256')\`).
-  - Blocks are chained via \`prevHash\`, beginning with Bitcoin genesis block \`000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f\`.
-  - The \`verifyChain()\` function validates that every entry matches its computed hash and parent link.
-- **Where in Code**:
-  - [\`web/src/services/api.ts\`](../web/src/services/api.ts#L225) (\`computeEntryHash\`, \`createAuditEntry\`, \`verifyChain\`)
-- **What is NOT Covered**:
-  - **Limitation**: The hash chain runs in client-side memory. While it detects in-place record alteration, a malicious actor with browser DevTools access could re-hash the entire chain from scratch because there is no server-side cryptographic signature (HMAC) or decentralized proof-of-work/stake.
-
----
-
-### Risk 6: Erroneous Parsing of Real-World Bank Statements & SMS
-- **What is Implemented**:
-  - Basic regex merchant and amount extractor with duplicate merging (\`mergedWith: 'Alipay #AP-9904'\`).
-- **Where in Code**:
-  - [\`web/src/services/api.ts\`](../web/src/services/api.ts#L610) (\`importData\`)
-- **What is NOT Covered**:
-  - **Limitation**: Uses simulated mock extraction. There is no real Open Banking protocol (e.g. Plaid, Teller) or multi-format PDF/CSV financial transaction parser. Complex bank statements with varied formatting or currencies are not supported.
-
----
-
-### Risk 7: Authentication & Access Control
-- **What is Implemented**:
-  - Client-side mock user profile (Alex scenario).
-- **Where in Code**:
-  - [\`web/src/services/api.ts\`](../web/src/services/api.ts#L137) (\`DEFAULT_ALEX_FINANCIALS\`)
-- **What is NOT Covered**:
-  - **Limitation**: No user authentication system exists. There is no login, no session cookie, no password hashing, and no multi-tenant isolation.
+### PIN storage
+- **Implemented:** the PIN is hashed with PBKDF2-SHA256 (150,000 iterations, salted with the user id). Only the hash is stored, and RLS protects it.
+- **Not covered:**
+  - A 6-digit PIN has 1,000,000 combinations, so a leaked hash can be brute-forced offline.
+  - The PIN is a confirmation step, not an authentication factor.
